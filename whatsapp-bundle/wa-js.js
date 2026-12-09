@@ -7592,29 +7592,7 @@
         return e;
       };
       const u = a(r(7222)), c = r(73113), l = r(54993), d = r(52757);
-      u.onFullReady(() => {
-        (0, l.wrapModuleFunction)(d.getABPropConfigValue, (e, ...t) => {
-          const [r] = t;
-          return "link_preview_wait_time" === r ? 7 : e(...t);
-        }), (0, l.wrapModuleFunction)(d.genMinimalLinkPreview, async (e, ...t) => {
-          const [r] = t, n = "string" == typeof r ? r : r.url;
-          return new Promise(async r => {
-            try {
-              const e = await (0, c.fetchRemoteLinkPreviewData)(n);
-              if (!e) throw new Error(`preview not found for ${n}`);
-              const {imageUrl: t} = e, o = s(e, [ "imageUrl" ]);
-              let i = {};
-              t && (i = await (0, c.generateThumbnailLinkPreviewData)(t).catch(() => null));
-              r({
-                url: n,
-                data: Object.assign(Object.assign({}, o), i)
-              });
-            } catch (n) {
-              r(await e(...t));
-            }
-          });
-        });
-      });
+      u.onFullReady(() => {});
     },
     43394(e, t, r) {
       "use strict";

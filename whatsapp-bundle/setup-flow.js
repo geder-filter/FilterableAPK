@@ -2,20 +2,60 @@
   "use strict";
   const BOT_NAME = {
     instinct: /^instinct$/i,
-    tab: /^tab$/i
+    tab: /^tab$/i,
+    pally: /^pally$/i
   };
   const BOT_IDS = {
     instinct: [ "23949492670633@lid", "16508702892@c.us" ],
-    tab: [ "70713146904747@lid", "12512765320@c.us" ]
+    tab: [ "70713146904747@lid", "12512765320@c.us" ],
+    pally: [ "53004912844943@lid", "12132856642@c.us" ]
   };
   const BOT_SITE = {
     instinct: /(^|\.)instinct\.co$/i,
-    tab: /(^|\.)tab\.bot$/i
+    tab: /(^|\.)tab\.bot$/i,
+    pally: /(^|\.)pally\.com$/i
   };
   const BOTS = Object.keys(BOT_NAME);
+  const SWITCHED = {
+    pally: true
+  };
+  let serverRemove = [];
+  const switchedOn = b => !SWITCHED[b] || unlocked.includes(b) || pending.includes(b) || serverRemove.includes(b);
   const cap = b => b.charAt(0).toUpperCase() + b.slice(1);
   const REPLY_TIMEOUT_MS = 18e4;
-  const PROBE_MESSAGE = "Hi";
+  const PROBE_MESSAGE = "online?";
+  const INVITE = /^hey\s+\w+!?\s+ref\s+[A-Z0-9]{6,24}$/i;
+  const isProbe = body => body === PROBE_MESSAGE || body === "Hi" || INVITE.test((body || "").trim());
+  function composer() {
+    try {
+      return document.querySelector('#main footer div[contenteditable="true"]');
+    } catch (e) {
+      return null;
+    }
+  }
+  function inviteDraft(chatId) {
+    try {
+      const a = activeChat();
+      if (!a || !a.id || a.id._serialized !== chatId) return "";
+      const el = composer();
+      const t = (el && el.textContent || "").replace(/\s+/g, " ").trim();
+      return INVITE.test(t) ? t : "";
+    } catch (e) {
+      return "";
+    }
+  }
+  const sentInvite = {};
+  function clearDraft(text) {
+    for (const ms of [ 1e3, 3e3, 8e3 ]) setTimeout(() => {
+      try {
+        const el = composer();
+        if (!el || (el.textContent || "").replace(/\s+/g, " ").trim() !== text) return;
+        el.focus();
+        document.execCommand("selectAll", false);
+        document.execCommand("delete", false);
+      } catch (e) {}
+    }, ms);
+  }
   const PROBE_TIMEOUT_MS = 6e4;
   const NOT_LIVE = /wait\s?list|isn['\u2019]?t connected|not connected|moment i['\u2019]?m live/i;
   const GREET_QUIET_MS = 8e3, GREET_MAX_MS = 4e4;
@@ -25,7 +65,6 @@
   const LEFT_MAX_AGE_S = 7 * 24 * 3600, LEFT_ANSWER_S = 600;
   const LOCK_ATTR = "data-gf-lock";
   const RUN_ATTR = "data-gf-run";
-  const OPEN_ATTR = "data-gf-open";
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   let seq = 0;
   const waiting = new Map;
@@ -62,6 +101,9 @@
   const inflight = new Set;
   const late = {};
   const setupDoneAt = {};
+  let updatable = [];
+  let updateBlocked = [];
+  const updateDoneAt = {};
   const clean = a => Array.isArray(a) ? a.filter((b, i) => BOT_NAME[b] && a.indexOf(b) === i) : [];
   const pushState = () => {
     titles = botTitles();
@@ -70,12 +112,55 @@
       unlocked: unlocked,
       pending: pending,
       armed: armed,
-      titles: titles
+      titles: titles,
+      update: updatable,
+      updateBlocked: updateBlocked
     }, 5e3);
   };
+  function patchPrefs() {
+    const mods = [];
+    try {
+      if (window.WPP.whatsapp.UserPrefs) mods.push(window.WPP.whatsapp.UserPrefs);
+    } catch (e) {}
+    try {
+      const m = window.require("WAWebUserPrefsMeUser");
+      if (m && !mods.includes(m)) mods.push(m);
+    } catch (e) {}
+    for (const m of mods) {
+      if (typeof m.getMeLidUserOrThrow === "function") continue;
+      const fn = function() {
+        for (const k of [ "getMaybeMeLidUser", "getMeLidUser", "getMaybeMeLid" ]) try {
+          if (typeof m[k] === "function") {
+            const u = m[k]();
+            if (u) return u;
+          }
+        } catch (e) {}
+        try {
+          if (myLid) return window.WPP.whatsapp.WidFactory.createWid(myLid + "@lid");
+        } catch (e) {}
+        throw new Error("own lid unknown");
+      };
+      try {
+        m.getMeLidUserOrThrow = fn;
+      } catch (e) {}
+      if (typeof m.getMeLidUserOrThrow !== "function") try {
+        Object.defineProperty(m, "getMeLidUserOrThrow", {
+          value: fn,
+          configurable: true,
+          writable: true
+        });
+      } catch (e) {}
+    }
+  }
   function wppReady(maxMs) {
     return new Promise(resolve => {
-      const ok = () => !!(window.WPP && window.WPP.isReady);
+      const ok = () => {
+        const r = !!(window.WPP && window.WPP.isReady);
+        if (r) try {
+          patchPrefs();
+        } catch (e) {}
+        return r;
+      };
       if (ok()) return resolve(true);
       const t0 = Date.now();
       const t = setInterval(() => {
@@ -215,18 +300,14 @@
   function lockCheck() {
     const c = activeChat();
     const bot = c ? botOfChat(c) : null;
-    const lock = !!bot && !unlocked.includes(bot);
+    const lock = !!bot && !unlocked.includes(bot) && switchedOn(bot);
     const root = document.documentElement;
     if (lock) {
       if (!root.hasAttribute(LOCK_ATTR)) root.setAttribute(LOCK_ATTR, "1");
     } else if (root.hasAttribute(LOCK_ATTR)) root.removeAttribute(LOCK_ATTR);
-    const open = !!bot && !lock;
-    if (open) {
-      if (root.getAttribute(OPEN_ATTR) !== bot) root.setAttribute(OPEN_ATTR, bot);
-    } else if (root.hasAttribute(OPEN_ATTR)) root.removeAttribute(OPEN_ATTR);
     return lock ? bot : null;
   }
-  let gateBot = null, gateOrigin = null, gateEl = null, gateStatus = null, gateBtn = null, gateMode = null;
+  let gateBot = null, gateOrigin = null, gateEl = null, gateStatus = null, gateBtn = null;
   function rightPane() {
     const ps = document.querySelector("#pane-side");
     if (ps) {
@@ -250,7 +331,6 @@
   function hideGate() {
     gateBot = null;
     gateOrigin = null;
-    gateMode = null;
     gateStatus = null;
     gateBtn = null;
     if (gateEl) {
@@ -259,8 +339,7 @@
     }
   }
   function showGate(botKey, origin) {
-    const mode = pending.includes(botKey) ? "setup" : haveServer ? "locked" : "checking";
-    if (gateBot === botKey && gateMode === mode && gateEl && gateEl.isConnected) {
+    if (gateBot === botKey && gateEl && gateEl.isConnected) {
       if (origin === "chat") gateOrigin = "chat";
       positionGate();
       return;
@@ -269,7 +348,6 @@
     if (!document.body) return;
     gateBot = botKey;
     gateOrigin = origin;
-    gateMode = mode;
     const r = rightPane();
     const wrap = document.createElement("div");
     wrap.className = "gf-gate";
@@ -335,12 +413,7 @@
         }
       });
     });
-    if (mode !== "setup") {
-      h.textContent = cap(botKey) + " is locked on this account";
-      p.textContent = mode === "locked" ? "Filtering for this assistant isn't available on this account right now. If you just set it up, reload WhatsApp Web. If it stays locked, contact Geder support." : "Checking this assistant's filter\u2026 If this stays, reload WhatsApp Web.";
-      card.appendChild(h);
-      card.appendChild(p);
-    } else if (SUPPORT) {
+    if (SUPPORT) {
       p.textContent = "Geder support is helping you set up filtering for this assistant. When they're ready, a notice will ask you to start it.";
       card.appendChild(h);
       card.appendChild(p);
@@ -358,7 +431,7 @@
   }
   function sync() {
     const bot = lockCheck();
-    if (bot) {
+    if (bot && pending.includes(bot)) {
       showGate(bot, "chat");
       return;
     }
@@ -444,6 +517,22 @@
     }, 300);
   }
   let busyBot = null, busyEl = null, busyParts = null, busyDone = false;
+  const BUSY_TEXT = {
+    setup: {
+      title: "Setting up filtering for ",
+      working: "Setting up\u2026",
+      ok: "\u2713 Filtering is on for ",
+      fail: "Filtering wasn't set up for ",
+      again: "Setup didn't complete. Try again."
+    },
+    update: {
+      title: "Updating the filter rules for ",
+      working: "Updating\u2026",
+      ok: "\u2713 Filter rules updated for ",
+      fail: "The filter rules weren't updated for ",
+      again: "The update didn't complete. Try again."
+    }
+  };
   function hideBusy() {
     busyBot = null;
     busyParts = null;
@@ -453,11 +542,12 @@
       busyEl = null;
     }
   }
-  function showBusy(botKey) {
+  function showBusy(botKey, kind) {
     hideBusy();
     if (!document.body) return;
     busyBot = botKey;
     const name = cap(botKey);
+    const text = BUSY_TEXT[kind] || BUSY_TEXT.setup;
     const wrap = document.createElement("div");
     wrap.className = "gf-busy";
     Object.assign(wrap.style, {
@@ -482,7 +572,7 @@
       font: "400 15px system-ui,-apple-system,sans-serif"
     });
     const h = document.createElement("div");
-    h.textContent = "Setting up filtering for " + name;
+    h.textContent = text.title + name;
     Object.assign(h.style, {
       fontSize: "20px",
       fontWeight: "600",
@@ -496,7 +586,7 @@
       marginBottom: "18px"
     });
     const status = document.createElement("div");
-    status.textContent = "Setting up\u2026";
+    status.textContent = text.working;
     Object.assign(status.style, {
       color: "#8696a0",
       minHeight: "18px",
@@ -530,18 +620,19 @@
       p: p,
       status: status,
       ok: ok,
-      name: name
+      name: name,
+      text: text
     };
   }
   function finishBusy(botKey, res) {
     if (busyBot !== botKey || !busyParts) return;
-    const {h: h, p: p, status: status, ok: ok, name: name} = busyParts;
+    const {h: h, p: p, status: status, ok: ok, name: name, text: text} = busyParts;
     busyDone = true;
     if (busyEl) busyEl.style.cursor = "default";
     status.textContent = "";
     status.style.minHeight = "0";
     if (res && res.ok) {
-      h.textContent = "\u2713 Filtering is on for " + name;
+      h.textContent = text.ok + name;
       h.style.color = "#6ee7bf";
       p.textContent = "";
       ok.style.display = "none";
@@ -550,9 +641,9 @@
       }, 2e3);
       return;
     }
-    h.textContent = "Filtering wasn't set up for " + name;
+    h.textContent = text.fail + name;
     h.style.color = "#f3a3a3";
-    p.textContent = res && res.message || "Setup didn't complete. Try again.";
+    p.textContent = res && res.message || text.again;
     p.style.color = "#e9edef";
     ok.style.display = "inline-block";
     try {
@@ -595,7 +686,7 @@
       message: "Already setting up\u2026"
     };
     running(botKey, true);
-    showBusy(botKey);
+    showBusy(botKey, "setup");
     quiet(true);
     let res = null;
     try {
@@ -609,6 +700,8 @@
       running(botKey, false);
       quiet(false);
       finishBusy(botKey, res);
+      if (res && res.ok && sentInvite[botKey]) clearDraft(sentInvite[botKey]);
+      delete sentInvite[botKey];
       sweepSoon(botKey);
     }
     return res;
@@ -657,19 +750,15 @@
     };
     try {
       if (!wasMuted) await mute(chatId);
-      await send(PROBE_MESSAGE);
-      const hello = await ear.next(0, PROBE_TIMEOUT_MS);
-      if (hello && !NOT_LIVE.test(hello.body)) {
-        const g0 = Date.now();
-        let n = ear.got.length;
-        while (Date.now() - g0 < GREET_MAX_MS && await ear.next(n, GREET_QUIET_MS)) n = ear.got.length;
-      }
-      if (!hello || ear.got.some(m => NOT_LIVE.test(m.body))) {
+      const invite = inviteDraft(chatId);
+      if (invite) sentInvite[botKey] = invite;
+      const online = await checkOnline(ear, () => send(invite || PROBE_MESSAGE));
+      if (online !== "ok") {
         await wipe(chatId, sent, ear.got, null);
         if (!wasMuted) await unmute(chatId);
         await report({
           bot: botKey,
-          status: hello ? "inactive" : "offline",
+          status: online,
           stage: "hi",
           replies: said(ear.got),
           number: myNumber,
@@ -677,7 +766,7 @@
         });
         return {
           ok: false,
-          message: hello ? "This number isn't active on " + name + " yet. Activate it with " + name + " first, then set up filtering." : name + " didn't answer. It may be offline. Try again in a little while."
+          message: online === "inactive" ? "This number isn't active on " + name + " yet. Activate it with " + name + " first, then set up filtering." : name + " didn't answer. It may be offline. Try again in a little while."
         };
       }
       const early = ear.got.find(m => full(m.body));
@@ -714,27 +803,41 @@
       ear.stop();
     }
   }
+  async function checkOnline(ear, first) {
+    await first();
+    const hello = await ear.next(0, PROBE_TIMEOUT_MS);
+    if (!hello) return "offline";
+    if (!NOT_LIVE.test(hello.body)) {
+      const g0 = Date.now();
+      let n = ear.got.length;
+      while (Date.now() - g0 < GREET_MAX_MS && await ear.next(n, GREET_QUIET_MS)) n = ear.got.length;
+    }
+    return ear.got.some(m => NOT_LIVE.test(m.body)) ? "inactive" : "ok";
+  }
   function listen(chatId) {
     const got = [], waiters = [];
     const handler = msg => {
       try {
         const mChat = msg && (msg.chatId ? msg.chatId._serialized : msg.id && msg.id.remote && msg.id.remote._serialized);
-        if (msg && msg.id && !msg.id.fromMe && msg.type === "chat" && mChat === chatId) {
+        if (!msg || !msg.id || mChat !== chatId) return;
+        if (msg.id.fromMe) {
+          if (!ear.mineAt) ear.mineAt = Date.now();
+          return;
+        }
+        if (msg.type === "chat") {
           got.push({
             id: msg.id._serialized,
-            body: msg.body || ""
+            body: msg.body || "",
+            at: Date.now()
           });
           waiters.slice().forEach(w => w());
         }
       } catch (e) {}
     };
     let on = false;
-    try {
-      window.WPP.on("chat.new_message", handler);
-      on = true;
-    } catch (e) {}
-    return {
+    const ear = {
       got: got,
+      mineAt: 0,
       next(from, ms, test) {
         return new Promise(resolve => {
           let done = false, timer = null;
@@ -766,6 +869,11 @@
         }
       }
     };
+    try {
+      window.WPP.on("chat.new_message", handler);
+      on = true;
+    } catch (e) {}
+    return ear;
   }
   function botChatById(chatId) {
     const s = chatStore();
@@ -777,7 +885,7 @@
     }
   }
   async function wipe(chatId, sentIds, heard, reply) {
-    if (!chatId || !botChatById(chatId)) return;
+    if (!chatId || !(botChatById(chatId) || BOTS.some(b => BOT_IDS[b].includes(chatId)))) return;
     const key = x => typeof x === "string" ? x : x && x._serialized || "";
     const ids = sentIds.concat(heard.map(m => m.id)).concat(reply ? [ reply.id ] : []).map(key).filter((x, i, a) => x && a.indexOf(x) === i && x.split("_")[1] === chatId).filter(x => !SUPPORT || x.indexOf("true_") === 0);
     if (ids.length) try {
@@ -801,6 +909,7 @@
     if (note) data.note = note;
     reportOk(data);
     sweepSoon(botKey);
+    if (SUPPORT) supClean(botKey);
   }
   async function settle(botKey, chat, sentIds, reply, heard, unmuteAfter, note) {
     const chatId = chat.id._serialized;
@@ -826,13 +935,14 @@
       number: myNumber,
       lid: myLid
     });
-    watchLate(botKey, chatId, lateEar, unmuteAfter);
+    watchLate(botKey, chatId, lateEar, unmuteAfter, "setup");
     return {
       ok: false,
       message: cap(botKey) + " didn't confirm the filter. Try again."
     };
   }
-  function watchLate(botKey, chatId, ear, ourMute) {
+  function watchLate(botKey, chatId, ear, ourMute, kind) {
+    const isUpdate = kind === "update";
     if (late[botKey] && late[botKey].cancel()) ourMute = true;
     const acct = account;
     let over = false;
@@ -846,19 +956,20 @@
       }
     };
     late[botKey] = h;
-    ear.next(0, LATE_MS, m => full(m.body)).then(async m => {
+    ear.next(0, LATE_MS, m => isUpdate ? isUpdated(m.body) : full(m.body)).then(async m => {
       if (over) return;
       h.cancel();
       quiet(true);
       try {
-        if (m) await wipe(chatId, [], [ m ], null);
+        const extra = isUpdate ? ear.got.filter(x => !ear.mineAt || x.at < ear.mineAt) : [];
+        if (m || extra.length) await wipe(chatId, [], extra, m);
         if (ourMute) await unmute(chatId);
       } catch (e) {} finally {
         quiet(false);
       }
-      if (!m || account !== acct || unlocked.includes(botKey)) return;
-      await confirmed(botKey, classify(m.body).email, "late");
-      if (!busyBot) showBusy(botKey);
+      if (!m || account !== acct) return;
+      if (isUpdate) await updated(botKey, [ m ], "late"); else if (unlocked.includes(botKey)) return; else await confirmed(botKey, classify(m.body).email, "late");
+      if (!busyBot) showBusy(botKey, isUpdate ? "update" : "setup");
       finishBusy(botKey, {
         ok: true
       });
@@ -866,6 +977,7 @@
   }
   const SWEEP_COUNT = 60;
   const PROMPT = /Fixed link:\s*https?:\/\/\S+\/fp\/\S+/i;
+  const isUpdated = body => /^filter updated\.?$/i.test((body || "").trim());
   async function strays(chatId) {
     let msgs;
     try {
@@ -894,7 +1006,7 @@
       add(m);
       for (let i = at - 1; i >= 0 && i >= at - 6; i--) {
         if (!mine(msgs[i])) continue;
-        if (msgs[i].body === PROBE_MESSAGE && m.t - msgs[i].t < 180) {
+        if (isProbe(msgs[i].body) && m.t - msgs[i].t < 180) {
           add(msgs[i]);
           msgs.slice(i + 1, at).filter(fromBot).forEach(add);
         }
@@ -902,7 +1014,7 @@
       }
       const after = [];
       for (let i = at + 1; i < msgs.length && !mine(msgs[i]); i++) if (fromBot(msgs[i])) after.push(msgs[i]);
-      const k = after.findIndex(x => classify(x.body).ok);
+      const k = after.findIndex(x => classify(x.body).ok || isUpdated(x.body));
       (k >= 0 ? after.slice(0, k + 1) : after.filter(x => x.t - m.t < 150)).forEach(add);
       if (k >= 0) took(after[k]);
     });
@@ -943,7 +1055,7 @@
       }
       if (!unlock) return;
       await confirmed(botKey, classify(old.confirm.body).email, "found in chat");
-      if (!busyBot) showBusy(botKey);
+      if (!busyBot) showBusy(botKey, "setup");
       finishBusy(botKey, {
         ok: true
       });
@@ -987,11 +1099,11 @@
         break;
       }
       if (s >= 0) {
-        for (let i = s - 1; i >= 0 && i >= s - 6; i--) if (mine(msgs[i]) && msgs[i].body === PROBE_MESSAGE && msgs[s].t - msgs[i].t < 180) {
+        for (let i = s - 1; i >= 0 && i >= s - 6; i--) if (mine(msgs[i]) && isProbe(msgs[i].body) && msgs[s].t - msgs[i].t < 180) {
           p = i;
           break;
         }
-      } else for (let i = msgs.length - 1; i >= 0; i--) if (mine(msgs[i]) && msgs[i].body === PROBE_MESSAGE) {
+      } else for (let i = msgs.length - 1; i >= 0; i--) if (mine(msgs[i]) && isProbe(msgs[i].body)) {
         if (ourMuteFrom(msgs[i].t)) p = i;
         break;
       }
@@ -1018,7 +1130,7 @@
         const leftMs = REPLY_TIMEOUT_MS - (Date.now() - msgs[s].t * 1e3);
         if (!reply && leftMs > 1e3) {
           froze = true;
-          showBusy(botKey);
+          showBusy(botKey, "setup");
           const ear = listen(chatId);
           reply = await ear.next(0, leftMs);
           ear.stop();
@@ -1067,6 +1179,17 @@
         return;
       }
       runSetup(d.payload && d.payload.bot).then(back).catch(err => back({
+        ok: false,
+        message: String(err && err.message || err)
+      }));
+    }
+    if (d.source === "geder-iso-req" && d.type === "RUN_UPDATE") {
+      const back = payload => window.postMessage({
+        source: "geder-main-resp",
+        id: d.id,
+        payload: payload
+      }, "*");
+      runUpdate(d.payload && d.payload.bot).then(back).catch(err => back({
         ok: false,
         message: String(err && err.message || err)
       }));
@@ -1172,10 +1295,23 @@
     noteChain = noteChain.then(() => postNoteNow(raw, acct), () => postNoteNow(raw, acct));
     return noteChain;
   }
+  let noteWhy = "";
   async function postNoteNow(raw, acct) {
+    noteWhy = "";
     try {
       const fresh = noteBody(raw);
-      if (!fresh || !await wppReady(12e4) || readIdentity() !== acct) return false;
+      if (!fresh) {
+        noteWhy = "bad note from server";
+        return false;
+      }
+      if (!await wppReady(12e4)) {
+        noteWhy = "WhatsApp not ready";
+        return false;
+      }
+      if (readIdentity() !== acct) {
+        noteWhy = "account changed";
+        return false;
+      }
       let last = null;
       for (const r of await chatNotes()) {
         const b = NOTE_KEY ? await noteValid(r) : noteBody(r);
@@ -1186,16 +1322,188 @@
       if (notePosted === sig) return true;
       if (last && same(clean(last.u), clean(fresh.u))) return true;
       if (!last && !clean(fresh.u).length) return true;
-      const to = selfChats()[0];
-      if (!to) return false;
-      await window.WPP.chat.sendTextMessage(to, NOTE_LABEL + raw, {
-        createChat: true
-      });
-      notePosted = sig;
-      return true;
+      const targets = selfChats();
+      try {
+        const me = window.WPP.conn.getMyUserId && window.WPP.conn.getMyUserId();
+        const k = me && (me._serialized || String(me));
+        if (k && !targets.includes(k)) targets.push(k);
+      } catch (e) {}
+      if (!targets.length) {
+        noteWhy = "own number unknown";
+        return false;
+      }
+      const errs = [];
+      for (const to of targets) try {
+        await window.WPP.chat.sendTextMessage(to, NOTE_LABEL + raw, {
+          createChat: true
+        });
+        notePosted = sig;
+        return true;
+      } catch (e) {
+        errs.push(to.replace(/^\d+(?=\d{4}@)/, "\u2026") + ": " + String(e && e.message || e).slice(0, 120));
+      }
+      noteWhy = "send failed (" + errs.join("; ") + ")";
+      return false;
     } catch (e) {
+      noteWhy = "error: " + String(e && e.message || e).slice(0, 160);
       return false;
     }
+  }
+  const getUpdate = bot => ask("GET_UPDATE", {
+    number: myNumber,
+    lid: myLid,
+    bot: bot
+  }, 3e4);
+  async function runUpdate(botKey) {
+    if (!BOT_NAME[botKey] || !unlocked.includes(botKey) || !updatable.includes(botKey)) return {
+      ok: false,
+      message: "There is no rules update waiting for this assistant."
+    };
+    if (inflight.has(botKey) || removing.has(botKey)) return {
+      ok: false,
+      message: "Already running\u2026"
+    };
+    running(botKey, true);
+    showBusy(botKey, "update");
+    quiet(true);
+    let res = null;
+    try {
+      res = await sendUpdate(botKey);
+    } catch (e) {
+      res = {
+        ok: false,
+        message: "Something went wrong during the update. Try again."
+      };
+    } finally {
+      running(botKey, false);
+      quiet(false);
+      finishBusy(botKey, res);
+      sweepSoon(botKey);
+    }
+    return res;
+  }
+  async function sendUpdate(botKey) {
+    if (!await wppReady(3e4)) return {
+      ok: false,
+      message: "WhatsApp is still loading. Try again in a moment."
+    };
+    const chat = botChat(botKey);
+    const name = cap(botKey);
+    if (!chat) return {
+      ok: false,
+      message: name + "'s chat wasn't found in this WhatsApp account."
+    };
+    const chatId = chat.id._serialized;
+    const held = (late[botKey] ? late[botKey].cancel() : false) || ourMute(chat);
+    const wasMuted = isMuted(chat) && !held;
+    const ear = listen(chatId);
+    const sent = [];
+    const send = async text => {
+      const r = await window.WPP.chat.sendTextMessage(chatId, text, {
+        createChat: true
+      });
+      sent.push(r && (r.id || r.ack && r.ack.id) || null);
+    };
+    const fail = data => report(Object.assign({
+      bot: botKey,
+      status: "update_failed",
+      replies: said(ear.got),
+      number: myNumber,
+      lid: myLid
+    }, data));
+    const giveUp = async (data, message) => {
+      await wipe(chatId, sent, ear.got, null);
+      if (!wasMuted) await unmute(chatId);
+      await fail(data);
+      return {
+        ok: false,
+        message: message
+      };
+    };
+    try {
+      if (!wasMuted) await mute(chatId);
+      const online = await checkOnline(ear, () => send(PROBE_MESSAGE));
+      if (online !== "ok") return await giveUp({
+        stage: "hi",
+        note: online
+      }, online === "inactive" ? name + " says this number isn't active right now, so the rules weren't sent. Try again later." : name + " didn't answer. It may be offline. Try again in a little while.");
+      const got = await getUpdate(botKey);
+      const text = got && typeof got.message === "string" ? got.message : "";
+      if (!text) {
+        if (got && got.status === 409) {
+          updatable = updatable.filter(b => b !== botKey);
+          if (got.error === "limit") {
+            if (!updateBlocked.includes(botKey)) updateBlocked.push(botKey);
+            await pushState();
+            return await giveUp({
+              stage: "update",
+              note: "tries used up"
+            }, "The update for " + name + " was tried too many times. Ask Geder to re-allow it.");
+          }
+          await pushState();
+          return await giveUp({
+            stage: "update",
+            note: "no update due"
+          }, "There is no rules update waiting for " + name + " any more.");
+        }
+        return await giveUp({
+          stage: "update",
+          note: "no message from the filter service"
+        }, "Couldn't get the new rules from the filter service. Check the internet connection and try again.");
+      }
+      let n = ear.got.length;
+      await send(text);
+      const end = Date.now() + REPLY_TIMEOUT_MS;
+      let answer = null, until = end;
+      for (;;) {
+        const m = await ear.next(n, Math.max(0, until - Date.now()));
+        if (!m) break;
+        if (isUpdated(m.body)) {
+          answer = m;
+          break;
+        }
+        n = ear.got.indexOf(m) + 1;
+        until = Math.min(end, Date.now() + GRACE_MS);
+      }
+      if (answer) {
+        await wipe(chatId, sent, ear.got, answer);
+        if (!wasMuted) await unmute(chatId);
+        await updated(botKey, ear.got, null);
+        return {
+          ok: true
+        };
+      }
+      const lateEar = listen(chatId);
+      await wipe(chatId, sent, ear.got, null);
+      await fail({
+        stage: "update"
+      });
+      watchLate(botKey, chatId, lateEar, !wasMuted, "update");
+      return {
+        ok: false,
+        message: name + " didn't confirm the new rules. Try again."
+      };
+    } catch (e) {
+      return await giveUp({
+        error: String(e && e.message || e)
+      }, "Something went wrong during the update. Try again.");
+    } finally {
+      ear.stop();
+    }
+  }
+  async function updated(botKey, heard, note) {
+    updateDoneAt[botKey] = Date.now();
+    updatable = updatable.filter(b => b !== botKey);
+    await pushState();
+    const data = {
+      bot: botKey,
+      status: "updated",
+      replies: said(heard),
+      number: myNumber,
+      lid: myLid
+    };
+    if (note) data.note = note;
+    reportOk(data);
   }
   const removing = new Set;
   async function runRemoval(botKey, text, raw, acct) {
@@ -1211,16 +1519,33 @@
     }, data));
     try {
       if (!await wppReady(12e4) || readIdentity() !== acct) return;
-      if (!raw || !await postNote(raw, acct)) {
+      if (!raw) {
         await fail({
-          note: "hide note not posted"
+          note: "hide note not posted: no note from server"
         });
         return;
       }
-      const chat = botChat(botKey);
-      if (!chat) {
+      if (!await postNote(raw, acct)) {
         await fail({
-          note: "chat not found"
+          note: "hide note not posted: " + (noteWhy || "unknown")
+        });
+        return;
+      }
+      let chat = botChat(botKey);
+      for (const id of chat ? [] : BOT_IDS[botKey]) try {
+        const c = await window.WPP.chat.find(id);
+        if (c && c.id) {
+          chat = c;
+          break;
+        }
+      } catch (e) {}
+      if (!chat) {
+        let seen = "";
+        try {
+          seen = (chatStore().getModelsArray() || []).filter(c => /instinct|tab|pally/i.test(c.formattedTitle || c.name || c.contact && (c.contact.verifiedName || c.contact.name) || "")).map(c => (c.formattedTitle || c.name || "?") + "=" + c.id._serialized).slice(0, 5).join(", ");
+        } catch (e) {}
+        await fail({
+          note: "chat not found" + (seen ? " (similar: " + seen + ")" : "")
         });
         return;
       }
@@ -1234,7 +1559,7 @@
           createChat: true
         });
         sent.push(r && (r.id || r.ack && r.ack.id) || null);
-        const reply = await ear.next(0, REPLY_TIMEOUT_MS, m => /filter updated/i.test(m.body || ""));
+        const reply = await ear.next(0, REPLY_TIMEOUT_MS, m => isUpdated(m.body));
         await wipe(chatId, sent, ear.got, reply);
         if (!wasMuted) await unmute(chatId);
         if (reply) await report({
@@ -1280,6 +1605,8 @@
         unlocked = [];
         pending = [];
         setupMsgs = {};
+        updatable = [];
+        updateBlocked = [];
         hideGate();
         await pushState();
         sync();
@@ -1297,6 +1624,8 @@
       pending.forEach(b => {
         if (typeof msgs[b] === "string") setupMsgs[b] = msgs[b];
       });
+      updatable = clean(cfg.update).filter(b => unlocked.includes(b) && !(updateDoneAt[b] && Date.now() - updateDoneAt[b] < 6e4));
+      updateBlocked = clean(cfg.updateBlocked).filter(b => unlocked.includes(b) && !updatable.includes(b));
       haveServer = true;
       await pushState();
       sync();
@@ -1304,6 +1633,7 @@
       if (noteRaw) postNote(noteRaw, now);
       if (SUPPORT) supportBots = clean(cfg.support);
       const rm = cfg.remove && typeof cfg.remove === "object" ? cfg.remove : {};
+      serverRemove = clean(Object.keys(rm));
       clean(Object.keys(rm)).forEach(b => runRemoval(b, rm[b], noteRaw, now));
       BOTS.forEach(b => {
         const locked = pending.includes(b) && !!setupMsgs[b];
@@ -1447,7 +1777,25 @@
     }
     if (!(myNumber || myLid) || !await wppReady(1)) return;
     const r = await pull(myNumber, myLid);
-    if (r && Array.isArray(r.open)) supportBots = clean(r.open);
+    if (r && Array.isArray(r.open)) supportBots = clean(r.open).filter(b => !unlocked.includes(b));
+    if (r && r.since && typeof r.since === "object") {
+      let ch = false;
+      for (const b of Object.keys(r.since)) {
+        const w = r.since[b];
+        if (!BOT_NAME[b] || !w || !w.from) continue;
+        const ended = !!(w.ended && w.to);
+        if (!supSince[b] || supSince[b].from !== w.from || supSince[b].to !== w.to || !!supSince[b].ended !== ended) {
+          supSince[b] = {
+            from: w.from,
+            to: w.to || null,
+            ended: ended
+          };
+          ch = true;
+        }
+        if (w.to && unlocked.includes(b) && supCleaned[b] !== w.from) supClean(b); else if (ended && !unlocked.includes(b) && supCleaned[b] !== "e" + w.from + ":" + w.to) supClean(b, "e" + w.from + ":" + w.to);
+      }
+      if (ch) saveSince();
+    }
     supportBots.forEach(supEar);
     for (const it of r && Array.isArray(r.items) ? r.items : []) {
       if (!BOT_NAME[it.bot] || !supportBots.includes(it.bot)) continue;
@@ -1466,6 +1814,61 @@
         });
       } catch (e) {}
     }
+  }
+  const supSince = {};
+  const SINCE_KEY = "gf-sup-since", CLEANED_KEY = "gf-sup-cleaned";
+  const load = k => {
+    try {
+      return JSON.parse(localStorage.getItem(k) || "{}") || {};
+    } catch (e) {
+      return {};
+    }
+  };
+  Object.assign(supSince, load(SINCE_KEY));
+  const supCleaned = load(CLEANED_KEY);
+  const saveSince = () => {
+    try {
+      localStorage.setItem(SINCE_KEY, JSON.stringify(supSince));
+      localStorage.setItem(CLEANED_KEY, JSON.stringify(supCleaned));
+    } catch (e) {}
+  };
+  async function supCleanNow(b) {
+    const chat = botChat(b);
+    if (!chat) return;
+    const chatId = chat.id._serialized;
+    const w = supSince[b] && typeof supSince[b] === "object" ? supSince[b] : null;
+    const from = w && w.from ? w.from - 120 : null, to = w && w.to ? w.to + (w.ended ? 60 : 600) : 1 / 0;
+    let msgs = [];
+    try {
+      msgs = (await window.WPP.chat.getMessages(chatId, {
+        count: 400
+      })).filter(m => m && m.id);
+    } catch (e) {
+      return;
+    }
+    const ids = msgs.filter(m => from && (m.t || 0) >= from && (m.t || 0) <= to || typeof m.body === "string" && /^Geder support:/.test(m.body)).map(m => m.id._serialized || m.id).filter(Boolean);
+    for (let i = 0; i < ids.length; i += 50) try {
+      await window.WPP.chat.deleteMessage(chatId, ids.slice(i, i + 50), true, false);
+    } catch (e) {}
+  }
+  const supCleaning = new Set;
+  function supClean(b, mark) {
+    if (supCleaning.has(b)) return;
+    supCleaning.add(b);
+    if (supEars[b]) {
+      supEars[b].stop();
+      delete supEars[b];
+    }
+    supportBots = supportBots.filter(x => x !== b);
+    supCleanNow(b).catch(() => {});
+    setTimeout(() => {
+      supCleanNow(b).catch(() => {}).then(() => {
+        if (supSince[b]) supCleaned[b] = mark || supSince[b].from;
+        delete supSince[b];
+        saveSince();
+        supCleaning.delete(b);
+      });
+    }, 15e3);
   }
   if (SUPPORT) setInterval(() => {
     supportTick().catch(() => {});

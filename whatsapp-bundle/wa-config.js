@@ -4,7 +4,8 @@
     window.WPPConfig = Object.assign({
       disableGoogleAnalytics: true,
       sendStatusToDevice: false,
-      syncAllStatus: false
+      syncAllStatus: false,
+      linkPreviewApiServers: []
     }, window.WPPConfig || {});
   } catch (e) {}
 })();

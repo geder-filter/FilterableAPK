@@ -1,26 +1,26 @@
 {
- "version": 2,
- "build": "geder-ai-filter 1.0.31",
+ "version": 3,
+ "build": "geder-ai-filter 1.0.48",
  "files": [
   {
    "path": "reveal.js",
    "world": "isolated",
-   "sha256": "dec8c829e6619282171d95456500b7b2c671de27e99bb9d0e711f0647943caae"
+   "sha256": "a12c8644d545d0e920ae81f186c19632b4a2898e5948107cd3c36d0fc15a90ca"
   },
   {
    "path": "wa-config.js",
    "world": "main",
-   "sha256": "1adb8505a1a6e8814e53e9596343860289efc89038705e216b542dd477312afa"
+   "sha256": "b756a6ff231c227717fff01d065b087f9d6e2eb62a22f36aa1863f3c52d4f265"
   },
   {
    "path": "wa-js.js",
    "world": "main",
-   "sha256": "149a8e4b022844c977e596dab7048e3a7d7f99f545ff94aae96580265872725d"
+   "sha256": "ccc9f2116993dd5dce2cb309ff38ea14f1b4e022885ee3df13383c40a3cd29d9"
   },
   {
    "path": "setup-flow.js",
    "world": "main",
-   "sha256": "a4e6d06736c65d22041ec0d91c051061583a210a36cf2c11bfc039c99997622d"
+   "sha256": "98b484e964325aeda56123055e9cd696b3b364184534d3c8749a5d0a5520f070"
   }
  ]
 }

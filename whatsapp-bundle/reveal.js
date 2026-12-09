@@ -11,6 +11,10 @@
     tab: {
       markers: [ /\[title\s*=\s*["']?tab["']?(\s+i)?\s*\]/i, /1532261188654319/ ],
       name: /^tab$/i
+    },
+    pally: {
+      markers: [ /\[title\s*=\s*["']?pally["']?(\s+i)?\s*\]/i ],
+      name: /^pally$/i
     }
   };
   const BOTS = Object.keys(BOT);
@@ -26,6 +30,8 @@
   const FILTER_MAIN = [ 'div[class="_3OtEr rOo0o"]', 'div[class="_ajv7 _ajv5 _ajvb"]', 'div[title="Channels"]', 'div[aria-label="Channels"]', 'button[aria-label="Channels"]', 'button[aria-label="\u05e2\u05e8\u05d5\u05e6\u05d9\u05dd"]', 'button[aria-label="*;Meta AI"]', 'div[title="Meta AI"]', 'div[aria-label="Meta AI"]', 'button[aria-label="Meta AI"]', 'div[data-id*="newsletter"]', 'div[class="xktia5q x27kpxv x135pmgq x2b8uid"]', 'div[class="x1a8lsjc"]', 'div[class="x1a8lsjc velocity-animating"]', 'div[class="xcldk2z x1phvje8 xa0aww2 x1gxa6cn"]', 'div[aria-label="Type a message to Meta AI"]', 'div[id="main"]:has(span[title="with Llama 4"])', 'div[id="main"]:has(div[aria-label="Type a message to Meta AI"])', 'div[id="main"]:has(span[title="Official WhatsApp account"])', 'div[class="x10l6tqk xh8yej3 x1g42fcv"]:has(span[title="Meta AI"])', 'div[class="x10l6tqk xh8yej3 x1g42fcv"]:has(span[title="ChatGPT"])', 'button:has(img[src*="ai_assistant"])', 'p:has(span[data-app-text-template*="13135550002"]) span:not([data-app-text-template])' ];
   let unlocked = [];
   let pending = [];
+  let updatable = [];
+  let updateBlocked = [];
   let account = "";
   let armed = false;
   let fromMain = false;
@@ -297,7 +303,7 @@
   });
   let seq = 0;
   const waiting = new Map;
-  function toMain(type, payload) {
+  function toMain(type, payload, timeoutMs) {
     return new Promise(resolve => {
       const id = "iso" + ++seq;
       waiting.set(id, resolve);
@@ -309,12 +315,15 @@
       }, "*");
       setTimeout(() => {
         if (waiting.delete(id)) resolve(null);
-      }, 12e4);
+      }, timeoutMs || 12e4);
     });
   }
   const runSetup = bot => toMain("RUN_SETUP", {
     bot: bot
   });
+  const runUpdate = bot => toMain("RUN_UPDATE", {
+    bot: bot
+  }, 6e5);
   window.addEventListener("message", e => {
     if (e.source !== window) return;
     const d = e.data;
@@ -345,6 +354,14 @@
       }, resp => {
         void chrome.runtime.lastError;
         back(!!(resp && resp.ok));
+      }); else if (d.type === "GET_UPDATE") chrome.runtime.sendMessage({
+        type: "GET_WA_UPDATE",
+        data: d.payload
+      }, resp => {
+        void chrome.runtime.lastError;
+        back(resp && resp.status ? Object.assign({
+          status: resp.status
+        }, resp.data || {}) : null);
       }); else if (d.type === "SUPPORT_PULL" || d.type === "SUPPORT_PUSH") chrome.runtime.sendMessage({
         type: d.type,
         data: d.payload
@@ -361,6 +378,8 @@
         account = typeof p.account === "string" ? p.account : "";
         unlocked = clean(p.unlocked);
         pending = clean(p.pending).filter(b => !unlocked.includes(b));
+        updatable = clean(p.update).filter(b => unlocked.includes(b));
+        updateBlocked = clean(p.updateBlocked).filter(b => unlocked.includes(b) && !updatable.includes(b));
         armed = !!p.armed;
         titles = {};
         BOTS.forEach(b => {
@@ -381,12 +400,20 @@
       if (msg && msg.type === "POPUP_GET_STATE") {
         sendResponse({
           reveal: unlocked.concat(pending),
-          pending: pending
+          pending: pending,
+          update: updatable,
+          updateBlocked: updateBlocked
         });
         return false;
       }
       if (msg && msg.type === "POPUP_RUN_SETUP" && msg.bot) {
         runSetup(msg.bot).then(r => sendResponse(r || {
+          ok: false
+        }));
+        return true;
+      }
+      if (msg && msg.type === "POPUP_RUN_UPDATE" && msg.bot) {
+        runUpdate(msg.bot).then(r => sendResponse(r || {
           ok: false
         }));
         return true;
